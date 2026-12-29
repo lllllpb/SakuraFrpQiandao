@@ -150,7 +150,8 @@ class CheckInAutomation:
                 def _poll_checkin_state(drv):
                     return drv.execute_script("""
                         const sign = document.querySelector('.sign');
-                        const signText = sign ? (sign.innerText || '') : '';
+                        const card = sign ? (sign.closest('.n-card') || sign) : null;
+                        const cardText = card ? (card.innerText || '') : '';
                         const btn = [...document.querySelectorAll('button')].find(
                             b => !b.disabled && (b.textContent || '').includes('点击这里签到')
                         );
@@ -160,11 +161,13 @@ class CheckInAutomation:
                                 return {status: 'button', el: btn};
                             }
                         }
-                        if (signText.includes('今日已签到') || signText.includes('今天已经签到过啦')
+                        // 新版「今日已签到」标签在 .n-card header-extra 中，不在 .sign 内
+                        if (cardText.includes('今日已签到') || cardText.includes('今天已经签到过啦')
+                            || (cardText.includes('累计签到') && !btn)
                             || (document.body.innerText || '').includes('今天已经签到过啦')) {
                             return {status: 'signed'};
                         }
-                        if (signText.includes('签到系统已禁用')) {
+                        if (cardText.includes('签到系统已禁用')) {
                             return {status: 'disabled'};
                         }
                         return null;
@@ -177,7 +180,7 @@ class CheckInAutomation:
                         diag = driver.execute_script(
                             "const s=document.querySelector('.sign');"
                             "return {url:location.href,ready:document.readyState,"
-                            "signText:s?s.innerText:null,"
+                            "signText:(s?(s.closest('.n-card')||s).innerText:null),"
                             "buttons:[...document.querySelectorAll('button')].map(x=>({t:x.textContent.trim(),d:x.disabled,c:x.className}))};"
                         )
                         logger.warning(f"等待签到按钮超时诊断: {diag}")
@@ -195,16 +198,7 @@ class CheckInAutomation:
 
                 check_in_button = state.get('el')
                 if check_in_button:
-                    try:
-                        node_diag = driver.execute_script(
-                            "const b=arguments[0], s=b.querySelector('span');"
-                            "const xp=document.evaluate(\"//button[./span[contains(text(),'点击这里签到')]]\",document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);"
-                            "return {xpCount:xp.snapshotLength,spanNodes:s?[...s.childNodes].map(n=>n.nodeType+':'+JSON.stringify(n.nodeValue)):[]};",
-                            check_in_button
-                        )
-                        logger.info(f"找到签到按钮（DOM匹配），XPath对照: {node_diag}")
-                    except Exception:
-                        logger.info("找到签到按钮（DOM匹配）")
+                    logger.info("找到签到按钮（DOM匹配）")
 
                 # 点击签到按钮
                 if check_in_button:
