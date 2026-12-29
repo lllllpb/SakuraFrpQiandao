@@ -146,58 +146,66 @@ class CheckInAutomation:
         for attempt in range(1, self.max_retries+1):
             logger.info(f"验证码尝试 {attempt}/{self.max_retries}")
             try:
-                # 先采样一次当前仪表板状态，定位按钮延迟/禁用/文案变化
-                try:
-                    sign_snapshot = driver.execute_script(
-                        "const s=document.querySelector('.sign');"
-                        "return {url:location.href,ready:document.readyState,"
-                        "signText:s?s.innerText:null,"
-                        "buttons:[...document.querySelectorAll('button')].map(b=>({t:b.textContent.trim(),d:b.disabled,c:b.className,r:b.getBoundingClientRect().toJSON()}))};"
-                    )
-                    logger.info(f"签到前页面快照: {sign_snapshot}")
-                except Exception as se:
-                    logger.warning(f"采样签到前快照失败: {se}")
+                # 通过 DOM 遍历定位签到按钮或已签到状态（规避 XPath 对拆分 TextNode/hook 的失效）
+                def _poll_checkin_state(drv):
+                    return drv.execute_script("""
+                        const sign = document.querySelector('.sign');
+                        const signText = sign ? (sign.innerText || '') : '';
+                        const btn = [...document.querySelectorAll('button')].find(
+                            b => !b.disabled && (b.textContent || '').includes('点击这里签到')
+                        );
+                        if (btn) {
+                            const r = btn.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                return {status: 'button', el: btn};
+                            }
+                        }
+                        if (signText.includes('今日已签到') || signText.includes('今天已经签到过啦')
+                            || (document.body.innerText || '').includes('今天已经签到过啦')) {
+                            return {status: 'signed'};
+                        }
+                        if (signText.includes('签到系统已禁用')) {
+                            return {status: 'disabled'};
+                        }
+                        return null;
+                    """)
 
-                # 查找签到按钮
-                check_in_button = None
                 try:
-                    check_in_button = wait.until(
-                        EC.element_to_be_clickable(
-                            (By.XPATH, "//button[./span[contains(text(),'点击这里签到')]]")
-                        )
-                    )
-                    logger.info("找到签到按钮")
+                    state = wait.until(_poll_checkin_state)
                 except TimeoutException:
                     try:
                         diag = driver.execute_script(
                             "const s=document.querySelector('.sign');"
-                            "const xp=document.evaluate(\"//button[./span[contains(text(),'点击这里签到')]]\",document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);"
-                            "const b=xp.snapshotLength?xp.snapshotItem(0):null;"
-                            "return {url:location.href,ready:document.readyState,xpCount:xp.snapshotLength,"
-                            "btnDisabled:b?b.disabled:null,btnClass:b?b.className:null,"
-                            "btnRect:b?b.getBoundingClientRect().toJSON():null,"
+                            "return {url:location.href,ready:document.readyState,"
                             "signText:s?s.innerText:null,"
-                            "buttons:[...document.querySelectorAll('button')].map(x=>({t:x.textContent.trim(),d:x.disabled}))};"
+                            "buttons:[...document.querySelectorAll('button')].map(x=>({t:x.textContent.trim(),d:x.disabled,c:x.className}))};"
                         )
                         logger.warning(f"等待签到按钮超时诊断: {diag}")
-                        els = driver.find_elements(By.XPATH, "//button[./span[contains(text(),'点击这里签到')]]")
-                        logger.warning(f"Selenium find_elements={len(els)} states={[(e.is_displayed(), e.is_enabled(), e.text) for e in els]}")
                     except Exception as de:
                         logger.warning(f"超时诊断失败: {de}")
+                    logger.error("未找到签到按钮或已签到标识")
+                    return False
 
-                    # 检查是否已签到（兼容新旧前端文案）
+                if state.get('status') == 'signed':
+                    logger.info("今日已签到")
+                    return True
+                if state.get('status') == 'disabled':
+                    logger.error("签到系统已禁用")
+                    return False
+
+                check_in_button = state.get('el')
+                if check_in_button:
                     try:
-                        WebDriverWait(driver, 2).until(
-                            EC.visibility_of_element_located(
-                                (By.XPATH, "//*[contains(text(), '今日已签到') or contains(., '今天已经签到过啦')]")
-                            )
+                        node_diag = driver.execute_script(
+                            "const b=arguments[0], s=b.querySelector('span');"
+                            "const xp=document.evaluate(\"//button[./span[contains(text(),'点击这里签到')]]\",document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);"
+                            "return {xpCount:xp.snapshotLength,spanNodes:s?[...s.childNodes].map(n=>n.nodeType+':'+JSON.stringify(n.nodeValue)):[]};",
+                            check_in_button
                         )
-                        logger.info("今日已签到")
-                        return True
-                    except TimeoutException:
-                        logger.error("未找到签到按钮或已签到标识")
-                        return False
-                
+                        logger.info(f"找到签到按钮（DOM匹配），XPath对照: {node_diag}")
+                    except Exception:
+                        logger.info("找到签到按钮（DOM匹配）")
+
                 # 点击签到按钮
                 if check_in_button:
                     logger.info("点击签到按钮...")
